@@ -1,0 +1,435 @@
+name: Build Xiaomi SM8150 Kernel (vayu)
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_repo:
+        description: "Kernel source repository (owner/repo)"
+        required: true
+        type: string
+        default: "juniarafi213/android_kernel_xiaomi_sm8150"
+      kernel_branch:
+        description: "Kernel branch or tag to build"
+        required: true
+        type: string
+        default: "17.0"
+      toolchain:
+        description: "Clang toolchain"
+        required: true
+        type: choice
+        default: "aosp-clang-r563880c"
+        options:
+          - "aosp-clang-r563880c"
+          - "aosp-clang-r547379"
+          - "neutron-clang"
+      lto_mode:
+        description: "LTO mode (full is defconfig default)"
+        required: true
+        type: choice
+        default: "full"
+        options:
+          - "full"
+          - "thin"
+          - "none"
+      disable_debugfs:
+        description: "Include vendor/debugfs.config (production ROM setting)"
+        required: false
+        type: boolean
+        default: true
+      kbuild_user:
+        description: "KBUILD_BUILD_USER"
+        required: false
+        type: string
+        default: "juniarafi213"
+      kbuild_host:
+        description: "KBUILD_BUILD_HOST"
+        required: false
+        type: string
+        default: "github-actions"
+      create_release:
+        description: "Create a GitHub Release on success"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build vayu Kernel
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout AnyKernel3
+        uses: actions/checkout@v4
+        with:
+          path: AnyKernel3
+
+      - name: Notify Telegram on Start
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+        run: |
+          TOKEN="${TELEGRAM_TOKEN:-${TG_TOKEN:-$BOT_TOKEN}}"
+          DEST_CHAT="${TELEGRAM_CHAT_ID:-${TG_CHAT_ID:-$CHAT_ID}}"
+          if [ -n "$TOKEN" ] && [ -n "$DEST_CHAT" ]; then
+            TIME_WIB=$(TZ="Asia/Jakarta" date +"%Y-%m-%d %H:%M:%S WIB")
+            MSG="<b>Kernel Build Started (vayu)</b>"$'\n'
+            MSG+="<b>Time:</b> <code>${TIME_WIB}</code>"$'\n'
+            MSG+="<b>Repo:</b> <code>${{ inputs.kernel_repo }}</code>"$'\n'
+            MSG+="<b>Branch:</b> <code>${{ inputs.kernel_branch }}</code>"$'\n'
+            MSG+="<b>Toolchain:</b> <code>${{ inputs.toolchain }}</code>"$'\n'
+            MSG+="<b>LTO:</b> <code>${{ inputs.lto_mode }}</code>"
+
+            curl -sS -X POST "https://api.telegram.org/bot${TOKEN}/sendMessage" \
+              --data-urlencode "chat_id=${DEST_CHAT}" \
+              --data-urlencode "parse_mode=HTML" \
+              --data-urlencode "text=${MSG}" > /dev/null || true
+          fi
+
+      - name: Install Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ca-certificates ccache cpio curl \
+            device-tree-compiler flex git libelf-dev libssl-dev lz4 \
+            make pigz python3 python-is-python3 tar unzip wget xz-utils \
+            zip zlib1g-dev zstd binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi
+
+      - name: Setup Clang Toolchain
+        run: |
+          set -euo pipefail
+          case "${{ inputs.toolchain }}" in
+            aosp-clang-r563880c)
+              echo "Cloning AOSP Clang r563880c (branch 17.0)..."
+              git clone --depth=1 -b 17.0 \
+                https://gitlab.com/crdroidandroid/android_prebuilts_clang_host_linux-x86_clang-r563880c.git \
+                toolchain
+              ;;
+            aosp-clang-r547379)
+              echo "Cloning AOSP Clang r547379 (branch 15.0)..."
+              git clone --depth=1 -b 15.0 \
+                https://gitlab.com/crdroidandroid/android_prebuilts_clang_host_linux-x86_clang-r547379.git \
+                toolchain
+              ;;
+            neutron-clang)
+              echo "Downloading Neutron Clang via antman..."
+              mkdir -p toolchain
+              cd toolchain
+              curl -sSLO https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman
+              bash antman -S --noprogress
+              bash antman --patch=glibc
+              cd "${{ github.workspace }}"
+              ;;
+            *)
+              echo "Unsupported toolchain: ${{ inputs.toolchain }}" >&2
+              exit 1
+              ;;
+          esac
+
+          CLANG_BIN="${{ github.workspace }}/toolchain/bin"
+          if [ ! -x "${CLANG_BIN}/clang" ]; then
+            echo "ERROR: ${CLANG_BIN}/clang not found or not executable" >&2
+            exit 1
+          fi
+
+          echo "CLANG_BIN=${CLANG_BIN}" >> "$GITHUB_ENV"
+          export PATH="${CLANG_BIN}:$PATH"
+          clang --version | head -n 2
+          ld.lld --version | head -n 1
+
+      - name: Clone Kernel Source
+        run: |
+          set -euo pipefail
+          git clone --depth=1 -b "${{ inputs.kernel_branch }}" \
+            "https://github.com/${{ inputs.kernel_repo }}.git" kernel
+          cd kernel
+
+          KERNEL_COMMIT=$(git rev-parse --short=7 HEAD)
+          KERNEL_RELEASE=$(make -s kernelversion)
+          BUILD_DATE=$(TZ="Asia/Jakarta" date +'%Y%m%d-%H%M')
+
+          echo "KERNEL_COMMIT=${KERNEL_COMMIT}" >> "$GITHUB_ENV"
+          echo "KERNEL_RELEASE=${KERNEL_RELEASE}" >> "$GITHUB_ENV"
+          echo "BUILD_DATE=${BUILD_DATE}" >> "$GITHUB_ENV"
+          {
+            echo "KERNEL_COMMIT_MSG<<__EOF__"
+            git log -1 --pretty=%s
+            echo "__EOF__"
+          } >> "$GITHUB_ENV"
+
+          echo "Kernel version: ${KERNEL_RELEASE} (${KERNEL_COMMIT})"
+
+      - name: Configure Kernel for vayu
+        run: |
+          set -euo pipefail
+          export PATH="${CLANG_BIN}:$PATH"
+          cd kernel
+
+          CONFIG_TARGETS="vendor/sm8150-perf_defconfig"
+          if [ "${{ inputs.disable_debugfs }}" = "true" ]; then
+            CONFIG_TARGETS="${CONFIG_TARGETS} vendor/debugfs.config"
+          fi
+          CONFIG_TARGETS="${CONFIG_TARGETS} vendor/xiaomi/sm8150-common.config vendor/xiaomi/vayu.config"
+
+          echo "Running defconfig merge: ${CONFIG_TARGETS}"
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 ${CONFIG_TARGETS}
+
+          case "${{ inputs.lto_mode }}" in
+            full)
+              scripts/config --file out/.config -e LTO_CLANG -d THINLTO -d LTO_NONE
+              ;;
+            thin)
+              scripts/config --file out/.config -e LTO_CLANG -e THINLTO -d LTO_NONE
+              ;;
+            none)
+              scripts/config --file out/.config -d LTO -d LTO_CLANG -d THINLTO -e LTO_NONE
+              ;;
+            *)
+              echo "Unsupported LTO mode: ${{ inputs.lto_mode }}" >&2
+              exit 1
+              ;;
+          esac
+
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+
+          grep -q "^CONFIG_MACH_XIAOMI_VAYU=y$" out/.config || {
+            echo "ERROR: CONFIG_MACH_XIAOMI_VAYU=y missing from out/.config" >&2
+            exit 1
+          }
+          grep -q "^CONFIG_BUILD_ARM64_DT_OVERLAY=y$" out/.config || {
+            echo "ERROR: CONFIG_BUILD_ARM64_DT_OVERLAY=y missing from out/.config" >&2
+            exit 1
+          }
+
+          echo "=== Effective Config Summary ==="
+          grep -E "^(CONFIG_LOCALVERSION|CONFIG_LTO_CLANG|CONFIG_THINLTO|CONFIG_LTO_NONE|CONFIG_DEBUG_FS|CONFIG_MACH_XIAOMI_VAYU|CONFIG_BUILD_ARM64_UNCOMPRESSED_KERNEL|CONFIG_BUILD_ARM64_DT_OVERLAY)=" out/.config || true
+          grep -E "^# CONFIG_(LTO_CLANG|THINLTO|LTO_NONE|DEBUG_FS) is not set$" out/.config || true
+
+      - name: Compile Kernel (Image, dtbs, dtbo.img)
+        run: |
+          set -euo pipefail
+          export PATH="${CLANG_BIN}:$PATH"
+          export KBUILD_BUILD_USER="${{ inputs.kbuild_user }}"
+          export KBUILD_BUILD_HOST="${{ inputs.kbuild_host }}"
+
+          cd kernel
+          START_TIME=$(date +%s)
+
+          make -j"$(nproc --all)" \
+            O=out \
+            ARCH=arm64 \
+            SUBARCH=arm64 \
+            LLVM=1 \
+            LLVM_IAS=1 \
+            CC=clang \
+            LD=ld.lld \
+            AR=llvm-ar \
+            NM=llvm-nm \
+            OBJCOPY=llvm-objcopy \
+            OBJDUMP=llvm-objdump \
+            READELF=llvm-readelf \
+            STRIP=llvm-strip \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_COMPAT=arm-linux-gnueabi- \
+            DTC_EXT="$(which dtc)" \
+            Image dtbs dtbo.img 2>&1 | tee build.log
+
+          END_TIME=$(date +%s)
+          ELAPSED=$((END_TIME - START_TIME))
+          BUILD_DURATION="$((ELAPSED / 60))m $((ELAPSED % 60))s"
+          echo "BUILD_DURATION=${BUILD_DURATION}" >> "$GITHUB_ENV"
+          echo "Build completed in ${BUILD_DURATION}"
+
+      - name: Package AnyKernel3 Flashable Zip
+        run: |
+          set -euo pipefail
+
+          BOOT_OUT="kernel/out/arch/arm64/boot"
+          DTB_OUT="${BOOT_OUT}/dts/qcom"
+
+          if [ ! -f "${BOOT_OUT}/Image" ]; then
+            echo "ERROR: ${BOOT_OUT}/Image not found" >&2
+            exit 1
+          fi
+          cp -f "${BOOT_OUT}/Image" "AnyKernel3/Image"
+
+          BASE_DTBS=(
+            "${DTB_OUT}/sm8150-xiaomi.dtb"
+            "${DTB_OUT}/sm8150-v2-xiaomi.dtb"
+            "${DTB_OUT}/sm8150p-xiaomi.dtb"
+            "${DTB_OUT}/sm8150p-v2-xiaomi.dtb"
+          )
+          for dtb_file in "${BASE_DTBS[@]}"; do
+            if [ ! -f "${dtb_file}" ]; then
+              echo "ERROR: Required base DTB not found: ${dtb_file}" >&2
+              exit 1
+            fi
+          done
+          cat "${BASE_DTBS[@]}" > "AnyKernel3/dtb"
+
+          VAYU_DTBO="${DTB_OUT}/vayu-sm8150-overlay.dtbo"
+          if [ ! -f "${VAYU_DTBO}" ]; then
+            echo "ERROR: ${VAYU_DTBO} not found" >&2
+            exit 1
+          fi
+          python3 kernel/scripts/dtc/libfdt/mkdtboimg.py create AnyKernel3/dtbo.img \
+            --page_size=4096 \
+            "${VAYU_DTBO}"
+          python3 kernel/scripts/dtc/libfdt/mkdtboimg.py dump AnyKernel3/dtbo.img
+
+          sed -i "s|^kernel\.string=.*|kernel.string=SM8150 Kernel ${KERNEL_RELEASE}-${KERNEL_COMMIT} (${{ inputs.lto_mode }}) for vayu|" AnyKernel3/anykernel.sh
+
+          ZIP_NAME="SM8150-vayu-${KERNEL_RELEASE}-${KERNEL_COMMIT}-${{ inputs.lto_mode }}-${BUILD_DATE}.zip"
+          echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
+
+          cd AnyKernel3
+          zip -r9 "${GITHUB_WORKSPACE}/${ZIP_NAME}" . \
+            -x ".git*" -x ".github*" -x "README.md" -x "LICENSE*"
+          cd "${GITHUB_WORKSPACE}"
+
+          sha256sum "${ZIP_NAME}" > "${ZIP_NAME}.sha256"
+          ls -lh "${ZIP_NAME}" "${ZIP_NAME}.sha256"
+
+          {
+            echo "### Xiaomi SM8150 (vayu) Build Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "| :--- | :--- |"
+            echo "| **Device** | POCO X3 Pro (\`vayu\` / \`bhima\`) |"
+            echo "| **Kernel Version** | \`${KERNEL_RELEASE}\` |"
+            echo "| **Source** | \`${{ inputs.kernel_repo }}@${{ inputs.kernel_branch }}\` (\`${KERNEL_COMMIT}\`) |"
+            echo "| **Toolchain** | \`${{ inputs.toolchain }}\` |"
+            echo "| **LTO Mode** | \`${{ inputs.lto_mode }}\` |"
+            echo "| **DebugFS Disabled** | \`${{ inputs.disable_debugfs }}\` |"
+            echo "| **Compile Time** | ${BUILD_DURATION} |"
+            echo "| **Output Zip** | \`${ZIP_NAME}\` |"
+            echo "| **SHA-256** | \`$(awk '{print $1}' "${ZIP_NAME}.sha256")\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Flashable Zip Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: |
+            ${{ github.workspace }}/${{ env.ZIP_NAME }}
+            ${{ github.workspace }}/${{ env.ZIP_NAME }}.sha256
+          retention-days: 30
+
+      - name: Create GitHub Release
+        if: ${{ success() && inputs.create_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="vayu-${KERNEL_RELEASE}-${KERNEL_COMMIT}-${BUILD_DATE}"
+          cat > release_notes.md <<EOF
+          Kernel build for POCO X3 Pro (\`vayu\` / \`bhima\`)
+
+          - **Source:** \`${{ inputs.kernel_repo }}\` (\`${{ inputs.kernel_branch }}\`)
+          - **Commit:** \`${KERNEL_COMMIT}\` — ${KERNEL_COMMIT_MSG}
+          - **Kernel Version:** \`${KERNEL_RELEASE}\`
+          - **Toolchain:** \`${{ inputs.toolchain }}\`
+          - **LTO Mode:** \`${{ inputs.lto_mode }}\`
+          - **DebugFS Disabled:** \`${{ inputs.disable_debugfs }}\`
+          - **Build Duration:** ${BUILD_DURATION}
+          EOF
+
+          gh release create "$TAG" \
+            "${{ github.workspace }}/${ZIP_NAME}" \
+            "${{ github.workspace }}/${ZIP_NAME}.sha256" \
+            --title "SM8150 vayu ${KERNEL_RELEASE} (${KERNEL_COMMIT})" \
+            --notes-file release_notes.md
+
+      - name: Notify Telegram on Success
+        if: success()
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+        run: |
+          TOKEN="${TELEGRAM_TOKEN:-${TG_TOKEN:-$BOT_TOKEN}}"
+          DEST_CHAT="${TELEGRAM_CHAT_ID:-${TG_CHAT_ID:-$CHAT_ID}}"
+          if [ -n "$TOKEN" ] && [ -n "$DEST_CHAT" ]; then
+            SAFE_MSG=$(printf '%s' "$KERNEL_COMMIT_MSG" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+            MSG="<b>Kernel Build Success (vayu)</b>"$'\n'
+            MSG+="<b>Version:</b> <code>${KERNEL_RELEASE}</code> (<code>${KERNEL_COMMIT}</code>)"$'\n'
+            MSG+="<b>Commit:</b> ${SAFE_MSG}"$'\n'
+            MSG+="<b>Toolchain:</b> <code>${{ inputs.toolchain }}</code> | <b>LTO:</b> <code>${{ inputs.lto_mode }}</code>"$'\n'
+            MSG+="<b>Duration:</b> <code>${BUILD_DURATION}</code>"$'\n'
+            MSG+="<b>Package:</b> <code>${ZIP_NAME}</code>"
+
+            curl -sS -X POST "https://api.telegram.org/bot${TOKEN}/sendMessage" \
+              --data-urlencode "chat_id=${DEST_CHAT}" \
+              --data-urlencode "parse_mode=HTML" \
+              --data-urlencode "text=${MSG}" > /dev/null || true
+
+            if [ -f "${{ github.workspace }}/${ZIP_NAME}" ]; then
+              curl -sS -F "chat_id=${DEST_CHAT}" \
+                   -F "document=@${{ github.workspace }}/${ZIP_NAME}" \
+                   -F "caption=${ZIP_NAME}" \
+                   "https://api.telegram.org/bot${TOKEN}/sendDocument" > /dev/null || true
+            fi
+          fi
+
+      - name: Prepare Error Log on Failure
+        if: failure()
+        run: |
+          if [ -f kernel/build.log ]; then
+            {
+              echo "=== COMPILATION ERRORS ==="
+              grep -C 5 -iE "error:|undefined symbol|ld\.lld:" kernel/build.log | head -n 200 || true
+              echo ""
+              echo "=== RECENT BUILD OUTPUT (TAIL) ==="
+              tail -n 250 kernel/build.log
+            } > error.log
+          else
+            echo "Build failed before kernel/build.log was created. Check GitHub Actions step logs." > error.log
+          fi
+
+      - name: Upload Error Log Artifact
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-error-log-vayu
+          path: error.log
+          retention-days: 7
+
+      - name: Notify Telegram on Failure
+        if: failure()
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+        run: |
+          TOKEN="${TELEGRAM_TOKEN:-${TG_TOKEN:-$BOT_TOKEN}}"
+          DEST_CHAT="${TELEGRAM_CHAT_ID:-${TG_CHAT_ID:-$CHAT_ID}}"
+          if [ -n "$TOKEN" ] && [ -n "$DEST_CHAT" ]; then
+            MSG="<b>Kernel Build Failed (vayu)</b>"$'\n'
+            MSG+="<b>Repo:</b> <code>${{ inputs.kernel_repo }}</code>"$'\n'
+            MSG+="<b>Branch:</b> <code>${{ inputs.kernel_branch }}</code>"$'\n'
+            MSG+="<b>Toolchain:</b> <code>${{ inputs.toolchain }}</code> | <b>LTO:</b> <code>${{ inputs.lto_mode }}</code>"
+
+            curl -sS -X POST "https://api.telegram.org/bot${TOKEN}/sendMessage" \
+              --data-urlencode "chat_id=${DEST_CHAT}" \
+              --data-urlencode "parse_mode=HTML" \
+              --data-urlencode "text=${MSG}" > /dev/null || true
+
+            if [ -f error.log ]; then
+              curl -sS -F "chat_id=${DEST_CHAT}" \
+                   -F "document=@error.log" \
+                   -F "caption=vayu build error log" \
+                   "https://api.telegram.org/bot${TOKEN}/sendDocument" > /dev/null || true
+            fi
+          fi

@@ -1,0 +1,9 @@
+Image
+Image.*
+zImage*
+dtb
+dtb.img
+dtbo.img
+*.zip
+*.sha256
+*.log
