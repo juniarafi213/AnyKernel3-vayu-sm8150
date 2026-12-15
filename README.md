@@ -28,6 +28,7 @@ Buka tab **Actions** → **Build Xiaomi SM8150 Kernel (vayu)** → **Run workflo
 | `toolchain` | `aosp-clang-r563880c` | Pilihan toolchain (`aosp-clang-r563880c`, `aosp-clang-r547379`, `neutron-clang`) |
 | `lto_mode` | `thin` | Mode LTO: `thin` (direkomendasikan di GitHub Actions), `full` (memakai swap ekstra `16G`), atau `none` |
 | `disable_debugfs` | `true` | Sertakan `vendor/debugfs.config` (sesuai build ROM produksi) |
+| `disable_debug_info` | `true` | Nonaktifkan `CONFIG_DEBUG_INFO` untuk mempercepat LTO (`Image` tetap di-strip) |
 | `kbuild_user` | `juniarafi213` | Nilai `KBUILD_BUILD_USER` |
 | `kbuild_host` | `github-actions` | Nilai `KBUILD_BUILD_HOST` |
 | `create_release` | `false` | Buat GitHub Release otomatis saat build sukses |
