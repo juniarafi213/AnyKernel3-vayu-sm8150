@@ -26,7 +26,7 @@ Buka tab **Actions** → **Build Xiaomi SM8150 Kernel (vayu)** → **Run workflo
 | `kernel_repo` | `juniarafi213/android_kernel_xiaomi_sm8150` | Repositori sumber kernel (`owner/repo`) |
 | `kernel_branch` | `17.0` | Branch atau tag kernel yang akan di-build |
 | `toolchain` | `aosp-clang-r563880c` | Pilihan toolchain (`aosp-clang-r563880c`, `aosp-clang-r547379`, `neutron-clang`) |
-| `lto_mode` | `full` | Mode LTO: `full` (default defconfig), `thin`, atau `none` |
+| `lto_mode` | `thin` | Mode LTO: `thin` (direkomendasikan di GitHub Actions), `full` (memakai swap ekstra `16G`), atau `none` |
 | `disable_debugfs` | `true` | Sertakan `vendor/debugfs.config` (sesuai build ROM produksi) |
 | `kbuild_user` | `juniarafi213` | Nilai `KBUILD_BUILD_USER` |
 | `kbuild_host` | `github-actions` | Nilai `KBUILD_BUILD_HOST` |

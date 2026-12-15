@@ -23,13 +23,13 @@ on:
           - "aosp-clang-r547379"
           - "neutron-clang"
       lto_mode:
-        description: "LTO mode (full is defconfig default)"
+        description: "LTO mode (thin recommended on GitHub Actions; full uses extra swap)"
         required: true
         type: choice
-        default: "full"
+        default: "thin"
         options:
-          - "full"
           - "thin"
+          - "full"
           - "none"
       disable_debugfs:
         description: "Include vendor/debugfs.config (production ROM setting)"
@@ -59,6 +59,7 @@ jobs:
   build:
     name: Build vayu Kernel
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
 
     steps:
       - name: Checkout AnyKernel3
@@ -100,6 +101,28 @@ jobs:
             device-tree-compiler flex git libelf-dev libssl-dev lz4 \
             make pigz python3 python-is-python3 tar unzip wget xz-utils \
             zip zlib1g-dev zstd binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi
+
+      - name: Configure Swap & Runner Memory
+        run: |
+          set -euo pipefail
+          sudo systemctl stop systemd-oomd 2>/dev/null || true
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost || true
+
+          if [ "${{ inputs.lto_mode }}" = "full" ]; then
+            SWAP_SIZE="16G"
+          else
+            SWAP_SIZE="8G"
+          fi
+
+          echo "Adding ${SWAP_SIZE} swapfile for LTO (${{ inputs.lto_mode }})..."
+          sudo fallocate -l "${SWAP_SIZE}" /swapfile_build
+          sudo chmod 600 /swapfile_build
+          sudo mkswap /swapfile_build
+          sudo swapon /swapfile_build
+          sudo sysctl -w vm.swappiness=10 || true
+
+          free -h
+          df -h /
 
       - name: Setup Clang Toolchain
         run: |
@@ -212,6 +235,7 @@ jobs:
           grep -E "^# CONFIG_(LTO_CLANG|THINLTO|LTO_NONE|DEBUG_FS) is not set$" out/.config || true
 
       - name: Compile Kernel (Image, dtbs, dtbo.img)
+        timeout-minutes: 60
         run: |
           set -euo pipefail
           export PATH="${CLANG_BIN}:$PATH"
