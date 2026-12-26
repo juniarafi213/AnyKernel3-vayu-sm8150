@@ -226,6 +226,8 @@ jobs:
 
           if [ "${{ inputs.disable_debug_info }}" = "true" ]; then
             scripts/config --file out/.config -d DEBUG_INFO
+          else
+            scripts/config --file out/.config -e DEBUG_INFO -d DEBUG_INFO_SPLIT
           fi
 
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
@@ -278,6 +280,32 @@ jobs:
           BUILD_DURATION="$((ELAPSED / 60))m $((ELAPSED % 60))s"
           echo "BUILD_DURATION=${BUILD_DURATION}" >> "$GITHUB_ENV"
           echo "Build completed in ${BUILD_DURATION}"
+
+      - name: Collect matching kernel symbols
+        if: ${{ !inputs.disable_debug_info }}
+        run: |
+          set -euo pipefail
+          cd kernel
+          grep -qx CONFIG_DEBUG_INFO=y out/.config
+          readelf -SW out/vmlinux > out/sections.txt
+          grep -q ' \.debug_info ' out/sections.txt
+          {
+            git rev-parse HEAD
+            "${CLANG_BIN}/clang" --version
+            sha256sum out/arch/arm64/boot/Image out/.config out/vmlinux out/System.map
+          } > out/build-info.txt
+          tar -C out -cf - vmlinux System.map .config build-info.txt | \
+            zstd -T2 -3 -o ../symbols.tar.zst
+
+      - name: Upload kernel symbols separately
+        if: ${{ !inputs.disable_debug_info }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: symbols-vayu-${{ env.KERNEL_COMMIT }}-${{ github.run_id }}
+          path: symbols.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
       - name: Package AnyKernel3 Flashable Zip
         run: |
