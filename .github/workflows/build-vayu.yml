@@ -151,6 +151,27 @@ jobs:
             exit 1
           fi
 
+      - name: Validate KernelSU UAPI 7 integration when present
+        working-directory: kernel
+        run: |
+          if [ -f KernelSU-Next/UPSTREAM.json ]; then
+            for option in KSU KSU_MANUAL_HOOK PSI SECURITY_SELINUX; do
+              grep -qx "CONFIG_$option=y" out/.config || {
+                echo "Required integration option missing: CONFIG_$option=y" >&2
+                exit 1
+              }
+            done
+            for option in KSU_KPROBES_HOOK KSU_SYSCALL_TABLE_HOOK KSU_DEBUG PSI_DEFAULT_DISABLED; do
+              if grep -qx "CONFIG_$option=y" out/.config; then
+                echo "Unexpected integration option: CONFIG_$option=y" >&2
+                exit 1
+              fi
+            done
+            test -f drivers/kernelsu/include/uapi/supercall.h
+            grep -qx '#define KERNEL_SU_UAPI_VERSION 7' drivers/kernelsu/include/uapi/supercall.h
+            cp KernelSU-Next/UPSTREAM.json "$GITHUB_WORKSPACE/ci-logs/kernelsu-upstream.json"
+          fi
+
       - name: Compile Image, DTBs and DTBO
         timeout-minutes: 95
         working-directory: kernel
