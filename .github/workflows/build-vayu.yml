@@ -1,5 +1,5 @@
-name: Test E404 scheduler port (vayu)
-run-name: Test vayu ${{ inputs.kernel_branch }}
+name: Build E404 AnyKernel3 (vayu)
+run-name: AnyKernel3 vayu ${{ inputs.kernel_branch }}
 
 on:
   workflow_dispatch:
@@ -29,6 +29,12 @@ on:
         options:
           - thin
 
+      send_telegram:
+        description: Send successful AnyKernel ZIP to configured Telegram group
+        required: true
+        type: boolean
+        default: true
+
 permissions:
   contents: read
 
@@ -53,10 +59,18 @@ env:
 
 jobs:
   build:
-    name: Compile integration test
+    name: Build and package vayu
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
+      - name: Checkout workflow scripts and installer history
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: workflow
+
       - name: Checkout exact kernel source
         uses: actions/checkout@v4
         with:
@@ -150,6 +164,38 @@ jobs:
             Image dtbs dtbo.img 2>&1 | tee "$GITHUB_WORKSPACE/ci-logs/build.log"
           test -s out/arch/arm64/boot/Image
           test -s out/arch/arm64/boot/dtbo.img
+
+      - name: Package vayu AnyKernel3 flashable ZIP
+        env:
+          BUILD_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 workflow/ci/package-vayu.py \
+            --boot-dir kernel/out/arch/arm64/boot \
+            --kernel-dir kernel \
+            --installer-repo workflow \
+            --output-dir packages \
+            --kernel-commit "$(git -C kernel rev-parse HEAD)" \
+            --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --run-url "$BUILD_RUN_URL" | tee ci-logs/package.json
+          echo 'AnyKernel3 ZIP and SHA-256 are available in the flashable artifact. Device boot testing is pending.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload AnyKernel3 flashable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: e404-vayu-anykernel3-${{ github.run_id }}-${{ github.run_attempt }}
+          path: packages/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Deliver AnyKernel3 ZIP to Telegram group
+        if: ${{ success() && inputs.send_telegram }}
+        continue-on-error: true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_MESSAGE_THREAD_ID: ${{ secrets.TELEGRAM_MESSAGE_THREAD_ID }}
+          BUILD_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 workflow/ci/telegram.py send --package-dir packages
 
       - name: Collect diagnostics
         if: ${{ always() }}

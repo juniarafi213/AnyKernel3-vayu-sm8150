@@ -7,3 +7,5 @@ dtbo.img
 *.zip
 *.sha256
 *.log
+__pycache__/
+*.pyc
